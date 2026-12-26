@@ -61,7 +61,8 @@ jobs:
         shell: bash
         run: |
           bash harness/.github/t15-hosted/start-test-api.sh backend | tee "$RUNNER_TEMP/t15-catalog-start.log"
-          jq -R -c 'fromjson? | select(.backendCommit and .backendTree and .ready)'             "$RUNNER_TEMP/t15-catalog-start.log" > "$RUNNER_TEMP/t15-evidence/catalog-api.json"
+          jq -R -c 'fromjson? | select(.backendCommit and .backendTree and .ready)' \
+            "$RUNNER_TEMP/t15-catalog-start.log" > "$RUNNER_TEMP/t15-evidence/catalog-api.json"
           test -s "$RUNNER_TEMP/t15-evidence/catalog-api.json"
       - name: Build the production web app
         shell: bash
@@ -87,7 +88,7 @@ jobs:
         shell: bash
         working-directory: harness/.github/t15-hosted
         run: |
-          npm install --no-audit --no-fund --no-package-lock --no-save playwright@1.67.0-alpha-2026-12-17
+          npm install --prefix "$PWD" --no-audit --no-fund --no-package-lock --no-save playwright@1.67.0-alpha-2026-12-17
           if command -v google-chrome; then
             echo 'CHROMIUM_CHANNEL=chrome' >> "$GITHUB_ENV"
           else
