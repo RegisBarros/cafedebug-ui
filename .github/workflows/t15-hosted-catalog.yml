@@ -1,0 +1,127 @@
+name: T15 Hosted Catalog and Omny
+
+on:
+  push:
+    branches: [validation/t15-hosted-catalog]
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout test harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout exact UI candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d0ea1cc817a11a93c229f816eac1c9b891339245
+          path: ui
+          persist-credentials: false
+      - name: Checkout exact backend candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: RegisBarros/cafedebug-backend.api
+          ref: 902b5a0f414c29baadf3d7436e384b95acaf7718
+          path: backend
+          persist-credentials: false
+      - name: Verify candidate checkouts
+        shell: bash
+        run: |
+          test "$(git -C ui rev-parse HEAD)" = d0ea1cc817a11a93c229f816eac1c9b891339245
+          test "$(git -C ui rev-parse 'HEAD^{tree}')" = 168e270aa6171d8bc0bd89375c40d400fda19178
+          test "$(git -C backend rev-parse HEAD)" = 902b5a0f414c29baadf3d7436e384b95acaf7718
+          test "$(git -C backend rev-parse 'HEAD^{tree}')" = 088ad0aa3e494699584f932bf939f719a8587632
+          mkdir -p "$RUNNER_TEMP/t15-evidence"
+          {
+            git -C ui log -1 --format='ui commit=%H tree=%T'
+            git -C backend log -1 --format='backend commit=%H tree=%T'
+          } | tee "$RUNNER_TEMP/t15-evidence/revisions.txt"
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: backend/global.json
+      - name: Set up pnpm
+        uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d
+        with:
+          version: 12.15.0
+          package_json_file: ui/package.json
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+      - name: Start the Release API and disposable MySQL catalog
+        shell: bash
+        run: |
+          bash harness/.github/t15-hosted/start-test-api.sh backend | tee "$RUNNER_TEMP/t15-catalog-start.log"
+          jq -R -c 'fromjson? | select(.backendCommit and .backendTree and .ready)'             "$RUNNER_TEMP/t15-catalog-start.log" > "$RUNNER_TEMP/t15-evidence/catalog-api.json"
+          test -s "$RUNNER_TEMP/t15-evidence/catalog-api.json"
+      - name: Build the production web app
+        shell: bash
+        working-directory: ui
+        env:
+          NEXT_PUBLIC_SITE_URL: http://127.0.0.1:3115
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run ci:web:build
+      - name: Start the web candidate on runner loopback
+        shell: bash
+        working-directory: ui/apps/web
+        run: |
+          ln -s "$PWD/.next/static" .next/standalone/apps/web/.next/static
+          ln -s "$PWD/public" .next/standalone/apps/web/public
+          WEB_API_BASE_URL="$T15_BACKEND_URL" HOSTNAME=127.0.0.1 PORT=3115 \
+            nohup node .next/standalone/apps/web/server.js > "$RUNNER_TEMP/t15-web.log" 2>&1 < /dev/null &
+          echo "T15_WEB_PID=$!" >> "$GITHUB_ENV"
+          curl --silent --show-error --fail --retry 15 --retry-connrefused --retry-delay 2 --max-time 5 \
+            http://127.0.0.1:3115/api/health
+      - name: Install Chromium automation
+        shell: bash
+        working-directory: harness/.github/t15-hosted
+        run: |
+          npm install --no-audit --no-fund --no-package-lock --no-save playwright@1.67.0-alpha-2026-12-17
+          if command -v google-chrome; then
+            echo 'CHROMIUM_CHANNEL=chrome' >> "$GITHUB_ENV"
+          else
+            npx playwright install --with-deps chromium
+            echo 'CHROMIUM_CHANNEL=chromium' >> "$GITHUB_ENV"
+          fi
+      - name: Play live Omny audio from home, list and detail
+        shell: bash
+        run: node harness/.github/t15-hosted/browser.mjs "$RUNNER_TEMP/t15-evidence/playback.json"
+      - name: Collect redacted catalog telemetry
+        if: always()
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/t15-web.log"; then
+            jq -R -c 'fromjson? | select(.event == "episode_catalog.read") |
+              {event,operation,route,outcome,status,durationMs}' "$RUNNER_TEMP/t15-web.log" \
+              > "$RUNNER_TEMP/t15-evidence/catalog-telemetry.jsonl"
+          fi
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: t15-hosted-catalog-evidence
+          path: |
+            ${{ runner.temp }}/t15-evidence/revisions.txt
+            ${{ runner.temp }}/t15-evidence/catalog-api.json
+            ${{ runner.temp }}/t15-evidence/playback.json
+            ${{ runner.temp }}/t15-evidence/catalog-telemetry.jsonl
+          if-no-files-found: error
+          retention-days: 14
+      - name: Stop temporary services
+        if: always()
+        shell: bash
+        run: |
+          if test -n "${T15_WEB_PID:-}"; then kill "$T15_WEB_PID" 2>/dev/null || true; fi
+          if test -n "${T15_BACKEND_PID:-}"; then kill "$T15_BACKEND_PID" 2>/dev/null || true; fi
+          if test -n "${T15_MYSQL_CONTAINER:-}"; then docker rm -f "$T15_MYSQL_CONTAINER" > /dev/null || true; fi
