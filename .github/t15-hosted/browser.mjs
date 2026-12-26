@@ -26,6 +26,11 @@ assert.equal(detail.guests[0].id, listed.guests[0].id);
 assert.equal(detail.guests[0].name, 'Reginaldo');
 assert.equal(detail.guests[0].jobTitle, 'Developer');
 assert.equal(detail.guests[0].company, 'Builders');
+const banners = await fetch(new URL('/api/v1/public/banners/latest', api));
+assert.equal(banners.status, 200);
+const bannerPayload = await banners.json();
+const bannerItems = Array.isArray(bannerPayload) ? bannerPayload : bannerPayload.data ?? bannerPayload.result ?? bannerPayload.value;
+assert.ok(bannerItems.some(item => item.name === 'Destaque de teste'));
 const legacyApi = await fetch(api + '/210', { redirect: 'manual' });
 const legacyWeb = await fetch(web + '/episodes/210', { redirect: 'manual' });
 assert.equal(legacyApi.status, 301);
@@ -176,15 +181,21 @@ async function checkPlayback(surface) {
 
 const evidence = {
   catalog: { episode: 210, slug, category: detail.category.key, urlMatches: true, guestRoleRenderedOnHome: true, apiRedirect: 301, webRedirect: 308 },
-  playback: []
+  playback: [],
+  failedPages: []
 };
 try {
   for (const surface of routes) {
-    const result = await checkPlayback(surface);
-    evidence.playback.push(result);
-    console.log(JSON.stringify(result));
+    try {
+      const result = await checkPlayback(surface);
+      evidence.playback.push(result);
+      console.log(JSON.stringify(result));
+    } catch {
+      evidence.failedPages.push(surface.name);
+    }
   }
   await writeFile(output, JSON.stringify(evidence, null, 2) + '\n');
+  assert.deepEqual(evidence.failedPages, [], 'All three pages must complete live playback');
 } finally {
   await browser.close();
 }
